@@ -4,7 +4,7 @@ import JSZip from 'jszip'
 import { htmlToParagraphs, htmlToParagraphsWithLinks } from '../parsers/htmlToParagraphs'
 import { parseEpubFile } from '../parsers/epubParser'
 import { generateDisguisedSheetTitle } from '../parsers'
-import { resolveRowTargetChapter } from '../utils/chapterMatch'
+import { findTocChapterIndex, resolveRowTargetChapter } from '../utils/chapterMatch'
 import { buildXlsxWorkbook, sanitizeSheetName } from '../utils/xlsxExporter'
 import { DEMO_BOOK } from '../utils/sampleBook'
 import type { Book } from '../types/book'
@@ -343,5 +343,122 @@ describe('TOC link extraction & chapter matching', () => {
     expect(resolveRowTargetChapter(legacyBook, 0, 0)).toBe(1)
     expect(resolveRowTargetChapter(legacyBook, 0, 1)).toBe(2)
     expect(resolveRowTargetChapter(legacyBook, 2, 1)).toBeNull()
+    expect(findTocChapterIndex(legacyBook)).toBe(0)
+  })
+
+  it('detects TOC chapter via paragraphLinks even without "Mục lục" title', () => {
+    const linkedBook: Book = {
+      id: 'linked-toc',
+      title: 'Linked TOC',
+      author: 'Author',
+      format: 'epub',
+      fileName: 'linked.epub',
+      addedAt: 1,
+      totalParagraphs: 6,
+      chapters: [
+        {
+          id: 'ch-0',
+          index: 0,
+          title: 'Danh sách',
+          disguisedTitle: 'Sprint_01',
+          paragraphs: ['Mục 1', 'Mục 2', 'Mục 3'],
+          paragraphLinks: { 0: 1, 1: 2, 2: 3 },
+        },
+        { id: 'ch-1', index: 1, title: 'Ch 1', disguisedTitle: 'Sprint_02', paragraphs: ['A'] },
+        { id: 'ch-2', index: 2, title: 'Ch 2', disguisedTitle: 'Sprint_03', paragraphs: ['B'] },
+        { id: 'ch-3', index: 3, title: 'Ch 3', disguisedTitle: 'Sprint_04', paragraphs: ['C'] },
+      ],
+    }
+
+    expect(findTocChapterIndex(linkedBook)).toBe(0)
+  })
+
+  it('writes clickable internal hyperlinks in per_chapter and single_sheet .xlsx exports', async () => {
+    const tocBook: Book = {
+      id: 'xlsx-links-book',
+      title: 'Truyện Có Mục Lục',
+      author: 'Tác giả',
+      format: 'epub',
+      fileName: 'book.epub',
+      addedAt: 1,
+      totalParagraphs: 5,
+      chapters: [
+        {
+          id: 'ch-0',
+          index: 0,
+          title: 'Mục lục',
+          disguisedTitle: 'Sprint_01',
+          paragraphs: ['Chương 1: Mở đầu', 'Chương 2: Tiếp theo'],
+          paragraphLinks: { 0: 1, 1: 2 },
+        },
+        {
+          id: 'ch-1',
+          index: 1,
+          title: 'Chương 1: Mở đầu',
+          disguisedTitle: 'Sprint_02',
+          paragraphs: ['Nội dung chương một.'],
+        },
+        {
+          id: 'ch-2',
+          index: 2,
+          title: 'Chương 2: Tiếp theo',
+          disguisedTitle: 'Sprint_03',
+          paragraphs: ['Nội dung chương hai.'],
+        },
+      ],
+    }
+
+    // 1. Per-chapter mode
+    const wbPerChapter = buildXlsxWorkbook(tocBook, {
+      fileName: 'PerChapter.xlsx',
+      template: 'requirements',
+      chapterStart: 0,
+      chapterEnd: 2,
+      sheetMode: 'per_chapter',
+      disguiseSheetNames: true,
+      includeExecutiveSummary: false,
+    })
+
+    const buf1 = await wbPerChapter.xlsx.writeBuffer()
+    const read1 = new ExcelJS.Workbook()
+    await read1.xlsx.load(buf1)
+
+    const tocSheet = read1.getWorksheet('Sprint_01')!
+    const tocCell1 = tocSheet.getRow(2).getCell(4).value as ExcelJS.CellHyperlinkValue
+    const tocCell2 = tocSheet.getRow(3).getCell(4).value as ExcelJS.CellHyperlinkValue
+    expect(tocCell1.text).toBe('Chương 1: Mở đầu')
+    expect(tocCell1.hyperlink).toBe("#'Sprint_02'!A1")
+    expect(tocCell2.hyperlink).toBe("#'Sprint_03'!A1")
+
+    const ch1Sheet = read1.getWorksheet('Sprint_02')!
+    const backBtn = ch1Sheet.getRow(1).getCell(9).value as ExcelJS.CellHyperlinkValue
+    const nextBtn = ch1Sheet.getRow(1).getCell(10).value as ExcelJS.CellHyperlinkValue
+    expect(backBtn.text).toBe('← Index')
+    expect(backBtn.hyperlink).toBe("#'Sprint_01'!A1")
+    expect(nextBtn.text).toBe('Next →')
+    expect(nextBtn.hyperlink).toBe("#'Sprint_03'!A1")
+
+    // 2. Single-sheet mode
+    const wbSingle = buildXlsxWorkbook(tocBook, {
+      fileName: 'SingleSheet.xlsx',
+      template: 'requirements',
+      chapterStart: 0,
+      chapterEnd: 2,
+      sheetMode: 'single_sheet',
+      disguiseSheetNames: true,
+      includeExecutiveSummary: false,
+    })
+
+    const buf2 = await wbSingle.xlsx.writeBuffer()
+    const read2 = new ExcelJS.Workbook()
+    await read2.xlsx.load(buf2)
+
+    const masterSheet = read2.getWorksheet('Master_Backlog')!
+    const singleTocLink1 = masterSheet.getRow(2).getCell(4).value as ExcelJS.CellHyperlinkValue
+    const singleTocLink2 = masterSheet.getRow(3).getCell(4).value as ExcelJS.CellHyperlinkValue
+    const singleTopBtn = masterSheet.getRow(1).getCell(9).value as ExcelJS.CellHyperlinkValue
+    expect(singleTocLink1.hyperlink).toBe("#'Master_Backlog'!D4")
+    expect(singleTocLink2.hyperlink).toBe("#'Master_Backlog'!D5")
+    expect(singleTopBtn.hyperlink).toBe("#'Master_Backlog'!A2")
   })
 })

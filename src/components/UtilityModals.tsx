@@ -161,6 +161,8 @@ export function ShortcutsModal({ isOpen, onClose }: ShortcutsModalProps) {
 
   const shortcuts = [
     ['Esc', 'Bật / Tắt Boss Key (Executive Summary)'],
+    ['Enter / Nhấp đúp', 'Mở sheet chương từ dòng Mục lục'],
+    ['Alt + B hoặc Alt + Home', 'Quay lại trang Mục lục / Index'],
     ['↑ / ↓ hoặc K / J', 'Di chuyển lên / xuống từng đoạn văn'],
     ['PageUp / PageDown', 'Cuộn nhanh 12 dòng'],
     ['Alt + ← / Alt + →', 'Chuyển chương trước / chương sau'],

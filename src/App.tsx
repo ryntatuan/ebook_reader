@@ -29,7 +29,11 @@ import {
   TEMPLATE_COLUMNS,
   generateFakeRowCells,
 } from './utils/bapmData'
-import { resolveRowTargetChapter } from './utils/chapterMatch'
+import {
+  createChapterLookup,
+  findTocChapterIndex,
+  resolveRowTargetChapterFast,
+} from './utils/chapterMatch'
 import { DEMO_BOOK } from './utils/sampleBook'
 
 const EXCEL_FAVICON_DATA_URL =
@@ -65,6 +69,7 @@ export function App() {
   const [parseError, setParseError] = useState<string | null>(null)
 
   const saveProgressTimer = useRef<number | null>(null)
+  const tocReturnRowRef = useRef<number>(0)
 
   // Initial load from IndexedDB (seed DEMO_BOOK if empty)
   useEffect(() => {
@@ -159,7 +164,34 @@ export function App() {
     }
   }, [activeBook, chapterIndex, rowIndex])
 
-  // Global keyboard shortcuts (Escape Boss Key, Ctrl+O Library, Ctrl+E Export)
+  const chapterLookup = useMemo(
+    () => (activeBook ? createChapterLookup(activeBook) : null),
+    [activeBook],
+  )
+
+  const tocChapterIndex = useMemo(() => findTocChapterIndex(activeBook), [activeBook])
+  const canBackToToc =
+    tocChapterIndex !== null && (bossMode || chapterIndex !== tocChapterIndex)
+
+  const tocLabel = useMemo(() => {
+    if (tocChapterIndex === null || !activeBook) return 'Index'
+    const ch = activeBook.chapters[tocChapterIndex]
+    if (!ch) return 'Index'
+    return settings.disguiseSheetNames ? ch.disguisedTitle : 'Mục lục'
+  }, [tocChapterIndex, activeBook, settings.disguiseSheetNames])
+
+  const handleBackToToc = useCallback(() => {
+    if (!activeBook || tocChapterIndex === null) return
+    const targetCh = activeBook.chapters[tocChapterIndex]
+    if (!targetCh) return
+    const maxRow = Math.max(0, targetCh.paragraphs.length - 1)
+    setBossMode(false)
+    setChapterIndex(tocChapterIndex)
+    setRowIndex(Math.max(0, Math.min(tocReturnRowRef.current, maxRow)))
+    setColIndex(settings.displayMode === 'clean' ? 0 : 3)
+  }, [activeBook, tocChapterIndex, settings.displayMode])
+
+  // Global keyboard shortcuts (Escape Boss Key, Ctrl+O Library, Ctrl+E Export, Alt+B / Alt+Home Back to TOC)
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
@@ -189,12 +221,17 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'e') {
         e.preventDefault()
         if (activeBook) setExportOpen(true)
+      } else if (e.altKey && (e.key.toLowerCase() === 'b' || e.key === 'Home')) {
+        if (canBackToToc) {
+          e.preventDefault()
+          handleBackToToc()
+        }
       }
     }
 
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [libraryOpen, exportOpen, jumpOpen, helpOpen, activeBook])
+  }, [libraryOpen, exportOpen, jumpOpen, helpOpen, activeBook, canBackToToc, handleBackToToc])
 
   const currentChapter = useMemo(() => {
     if (!activeBook || activeBook.chapters.length === 0) return null
@@ -237,19 +274,22 @@ export function App() {
   }, [bossMode, bossSelection, currentChapter, settings.displayMode, settings.template, colIndex, rowIndex])
 
   const resolveRowLink = useCallback(
-    (rIdx: number) => resolveRowTargetChapter(activeBook, chapterIndex, rIdx),
-    [activeBook, chapterIndex],
+    (rIdx: number) =>
+      activeBook && chapterLookup
+        ? resolveRowTargetChapterFast(activeBook, chapterLookup, chapterIndex, rIdx)
+        : null,
+    [activeBook, chapterLookup, chapterIndex],
   )
 
   const activeLinkedTarget = useMemo(() => {
-    if (bossMode || !activeBook) return null
-    const targetIdx = resolveRowTargetChapter(activeBook, chapterIndex, rowIndex)
+    if (bossMode || !activeBook || !chapterLookup) return null
+    const targetIdx = resolveRowTargetChapterFast(activeBook, chapterLookup, chapterIndex, rowIndex)
     if (targetIdx === null) return null
     const targetCh = activeBook.chapters[targetIdx]
     if (!targetCh) return null
     const label = settings.disguiseSheetNames ? targetCh.disguisedTitle : targetCh.title
     return { chapterIndex: targetIdx, label }
-  }, [bossMode, activeBook, chapterIndex, rowIndex, settings.disguiseSheetNames])
+  }, [bossMode, activeBook, chapterLookup, chapterIndex, rowIndex, settings.disguiseSheetNames])
 
   async function handleUploadFile(file: File) {
     setIsParsing(true)
@@ -261,6 +301,7 @@ export function App() {
       setBooks(updatedBooks)
       setActiveBook(parsed)
       setLastActiveBookId(parsed.id)
+      tocReturnRowRef.current = 0
       setChapterIndex(0)
       setRowIndex(0)
       setColIndex(settings.displayMode === 'clean' ? 0 : 3)
@@ -280,6 +321,7 @@ export function App() {
     if (!target) return
     setActiveBook(target)
     setLastActiveBookId(target.id)
+    tocReturnRowRef.current = 0
     const prog = await getReadingProgress(target.id)
     if (prog) {
       const safeCh = Math.min(prog.chapterIndex, Math.max(0, target.chapters.length - 1))
@@ -321,6 +363,7 @@ export function App() {
     setBooks(updated)
     setActiveBook(DEMO_BOOK)
     setLastActiveBookId(DEMO_BOOK.id)
+    tocReturnRowRef.current = 0
     setChapterIndex(0)
     setRowIndex(0)
     setColIndex(settings.displayMode === 'clean' ? 0 : 3)
@@ -331,6 +374,9 @@ export function App() {
   function handleSelectChapter(idx: number) {
     if (!activeBook) return
     const safeIdx = Math.max(0, Math.min(idx, activeBook.chapters.length - 1))
+    if (tocChapterIndex !== null && chapterIndex === tocChapterIndex && safeIdx !== tocChapterIndex) {
+      tocReturnRowRef.current = rowIndex
+    }
     setBossMode(false)
     setChapterIndex(safeIdx)
     setRowIndex(0)
@@ -366,6 +412,8 @@ export function App() {
       <ExcelRibbon
         settings={settings}
         bossMode={bossMode}
+        canBackToToc={canBackToToc}
+        onBackToToc={handleBackToToc}
         onUpdateSettings={updateSettings}
         onOpenLibrary={() => {
           setParseError(null)
@@ -390,6 +438,9 @@ export function App() {
         }}
         linkedTarget={activeLinkedTarget}
         onFollowLink={handleSelectChapter}
+        canBackToToc={canBackToToc}
+        tocLabel={tocLabel}
+        onBackToToc={handleBackToToc}
       />
 
       {/* Main Grid Area */}

@@ -3,6 +3,7 @@ import {
   AlignJustify,
   Bold,
   BookOpen,
+  CornerDownLeft,
   Download,
   Eye,
   EyeOff,
@@ -27,6 +28,8 @@ type RibbonTab = 'File' | 'Home' | 'Insert' | 'Formulas' | 'Data' | 'Review' | '
 interface ExcelRibbonProps {
   settings: ReaderSettings
   bossMode: boolean
+  canBackToToc?: boolean
+  onBackToToc?: () => void
   onUpdateSettings: (patch: Partial<ReaderSettings>) => void
   onOpenLibrary: () => void
   onOpenExport: () => void
@@ -38,6 +41,8 @@ interface ExcelRibbonProps {
 export function ExcelRibbon({
   settings,
   bossMode,
+  canBackToToc,
+  onBackToToc,
   onUpdateSettings,
   onOpenLibrary,
   onOpenExport,
@@ -247,6 +252,17 @@ export function ExcelRibbon({
                 <BookOpen className="w-3.5 h-3.5 text-[#217346]" />
                 <span>Go To</span>
               </button>
+              {canBackToToc && onBackToToc && (
+                <button
+                  type="button"
+                  onClick={onBackToToc}
+                  className="px-2.5 py-1.5 rounded-[3px] text-[11px] border border-[#e1dfdd] hover:bg-[#f3f2f1] flex items-center gap-1.5 cursor-pointer text-[#323130]"
+                  title="Quay lại trang Mục lục (Alt+B hoặc Alt+Home)"
+                >
+                  <CornerDownLeft className="w-3.5 h-3.5 text-[#217346]" />
+                  <span>Index</span>
+                </button>
+              )}
             </div>
           </>
         )}

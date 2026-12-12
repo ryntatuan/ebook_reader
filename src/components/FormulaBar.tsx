@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ArrowUpRight, ChevronDown, ChevronUp } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, ChevronUp, CornerDownLeft } from 'lucide-react'
 import type { DisplayMode } from '../types/book'
 
 interface FormulaBarProps {
@@ -11,6 +11,9 @@ interface FormulaBarProps {
   onJumpToRowNumber: (oneBasedGridRow: number) => void
   linkedTarget?: { chapterIndex: number; label: string } | null
   onFollowLink?: (chapterIndex: number) => void
+  canBackToToc?: boolean
+  tocLabel?: string
+  onBackToToc?: () => void
 }
 
 export function FormulaBar({
@@ -22,6 +25,9 @@ export function FormulaBar({
   onJumpToRowNumber,
   linkedTarget,
   onFollowLink,
+  canBackToToc,
+  tocLabel,
+  onBackToToc,
 }: FormulaBarProps) {
   const [manualExpanded, setManualExpanded] = useState<boolean | null>(null)
   const [editingAddress, setEditingAddress] = useState(false)
@@ -104,6 +110,19 @@ export function FormulaBar({
           <ArrowUpRight className="w-3.5 h-3.5" />
           <span>Go to {linkedTarget.label}</span>
           <span className="text-[10px] text-[#605e5c] hidden sm:inline">(Enter)</span>
+        </button>
+      )}
+
+      {/* Back to TOC / Index button */}
+      {!bossMode && canBackToToc && onBackToToc && (
+        <button
+          type="button"
+          onClick={onBackToToc}
+          title="Quay lại trang Mục lục / Index (Alt+B hoặc Alt+Home)"
+          className="px-2.5 border-l border-[#edebe9] bg-[#faf9f8] hover:bg-[#f3f2f1] text-[#323130] font-medium flex items-center gap-1 shrink-0 cursor-pointer transition-colors"
+        >
+          <CornerDownLeft className="w-3.5 h-3.5 text-[#217346]" />
+          <span>{tocLabel || 'Index'}</span>
         </button>
       )}
 
