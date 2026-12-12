@@ -98,24 +98,7 @@ export function resolveRowTargetChapterFast(
     if (hit !== undefined) return hit
   }
 
-  // Pass B: Prefix/containment match
-  for (const entry of lookup.entries) {
-    if (entry.index === currentChapterIndex) continue
-    if (
-      entry.normTitle.length >= 4 &&
-      (entry.normTitle.startsWith(normalized) || normalized.startsWith(entry.normTitle))
-    ) {
-      return entry.index
-    }
-    if (
-      entry.normFirst.length >= 4 &&
-      (entry.normFirst.startsWith(normalized) || normalized.startsWith(entry.normFirst))
-    ) {
-      return entry.index
-    }
-  }
-
-  // Pass C: Chapter number prefix match
+  // Pass B (O(1) fast path): Chapter number prefix match before linear scan
   const numKey = extractChapterNumKey(normalized)
   if (numKey) {
     const rawCandidates = lookup.numKeyMap.get(numKey) || []
@@ -133,6 +116,23 @@ export function resolveRowTargetChapterFast(
         if (best !== undefined) return best
       }
       return candidates[0]
+    }
+  }
+
+  // Pass C: Prefix/containment match fallback
+  for (const entry of lookup.entries) {
+    if (entry.index === currentChapterIndex) continue
+    if (
+      entry.normTitle.length >= 4 &&
+      (entry.normTitle.startsWith(normalized) || normalized.startsWith(entry.normTitle))
+    ) {
+      return entry.index
+    }
+    if (
+      entry.normFirst.length >= 4 &&
+      (entry.normFirst.startsWith(normalized) || normalized.startsWith(entry.normFirst))
+    ) {
+      return entry.index
     }
   }
 

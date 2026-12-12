@@ -530,6 +530,7 @@ export function App() {
       <ExportModal
         isOpen={exportOpen}
         book={activeBook}
+        currentChapterIndex={chapterIndex}
         defaultTemplate={settings.template}
         defaultWorkbookName={settings.customWorkbookName}
         defaultDisguiseSheets={settings.disguiseSheetNames}

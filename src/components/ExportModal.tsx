@@ -5,11 +5,13 @@ import {
   exportBookToXlsx,
   type ExportSheetMode,
   type ExportTemplateOption,
+  type XlsxExportProgress,
 } from '../utils/xlsxExporter'
 
 interface ExportModalProps {
   isOpen: boolean
   book: Book | null
+  currentChapterIndex: number
   defaultTemplate: CamouflageTemplate
   defaultWorkbookName: string
   defaultDisguiseSheets: boolean
@@ -18,42 +20,66 @@ interface ExportModalProps {
 
 export function ExportModal(props: ExportModalProps) {
   if (!props.isOpen || !props.book) return null
-  return <ExportModalContent key={props.book.id} {...props} book={props.book} />
+  return (
+    <ExportModalContent
+      key={`${props.book.id}-${props.currentChapterIndex}`}
+      {...props}
+      book={props.book}
+    />
+  )
 }
 
 function ExportModalContent({
   book,
+  currentChapterIndex,
   defaultTemplate,
   defaultWorkbookName,
   defaultDisguiseSheets,
   onClose,
 }: Omit<ExportModalProps, 'book' | 'isOpen'> & { book: Book }) {
+  const lastChapterIdx = Math.max(0, book.chapters.length - 1)
+  const safeCurrentIdx = Math.max(0, Math.min(currentChapterIndex, lastChapterIdx))
+
   const [fileName, setFileName] = useState(defaultWorkbookName)
   const [template, setTemplate] = useState<ExportTemplateOption>(defaultTemplate)
   const [sheetMode, setSheetMode] = useState<ExportSheetMode>('per_chapter')
   const [chapterStart, setChapterStart] = useState(0)
-  const [chapterEnd, setChapterEnd] = useState(Math.max(0, book.chapters.length - 1))
+  const [chapterEnd, setChapterEnd] = useState(lastChapterIdx)
   const [disguiseSheetNames, setDisguiseSheetNames] = useState(defaultDisguiseSheets)
   const [includeExecutiveSummary, setIncludeExecutiveSummary] = useState(true)
   const [exporting, setExporting] = useState(false)
+  const [progress, setProgress] = useState<XlsxExportProgress | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [doneMsg, setDoneMsg] = useState<string | null>(null)
+
+  const selectedCount = Math.abs(chapterEnd - chapterStart) + 1
 
   async function handleExport() {
     setExporting(true)
     setError(null)
     setDoneMsg(null)
+    setProgress({
+      phase: 'building',
+      current: 0,
+      total: selectedCount,
+      percent: 2,
+      message: 'Đang chuẩn bị xuất file .xlsx...',
+    })
 
     try {
-      await exportBookToXlsx(book, {
-        fileName: fileName.trim() || 'Q4_BA_Deliverables.xlsx',
-        template,
-        chapterStart: Math.min(chapterStart, chapterEnd),
-        chapterEnd: Math.max(chapterStart, chapterEnd),
-        sheetMode,
-        disguiseSheetNames,
-        includeExecutiveSummary,
-      })
+      await exportBookToXlsx(
+        book,
+        {
+          fileName: fileName.trim() || 'Q4_BA_Deliverables.xlsx',
+          template,
+          chapterStart: Math.min(chapterStart, chapterEnd),
+          chapterEnd: Math.max(chapterStart, chapterEnd),
+          sheetMode,
+          disguiseSheetNames,
+          includeExecutiveSummary,
+        },
+        (prog) => setProgress(prog),
+      )
       setDoneMsg('Đã xuất file .xlsx thành công! Bạn có thể mở trực tiếp bằng Microsoft Excel.')
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Có lỗi xảy ra khi tạo file .xlsx.')
@@ -73,26 +99,33 @@ function ExportModalContent({
           </div>
           <button
             type="button"
+            disabled={exporting}
             onClick={onClose}
-            className="p-1 rounded hover:bg-white/15 cursor-pointer"
+            className="p-1 rounded hover:bg-white/15 disabled:opacity-50 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-4 space-y-3.5 text-[12px]">
-          <div className="bg-[#faf9f8] border border-[#edebe9] rounded-[4px] px-3 py-2 text-[#484644]">
-            Sách: <strong className="text-[#252423]">{book.title}</strong> ({book.chapters.length}{' '}
-            chương)
+          <div className="bg-[#faf9f8] border border-[#edebe9] rounded-[4px] px-3 py-2 text-[#484644] flex items-center justify-between gap-2">
+            <span className="truncate">
+              Sách: <strong className="text-[#252423]">{book.title}</strong> ({book.chapters.length}{' '}
+              chương)
+            </span>
+            <span className="text-[11px] font-medium text-[#217346] shrink-0">
+              Đang chọn: {selectedCount} chương
+            </span>
           </div>
 
           <div>
             <label className="block font-semibold text-[#323130] mb-1">Tên file xuất ra</label>
             <input
               type="text"
+              disabled={exporting}
               value={fileName}
               onChange={(e) => setFileName(e.target.value)}
-              className="w-full border border-[#c8c6c4] rounded-[3px] px-2.5 py-1.5 outline-none focus:border-[#217346]"
+              className="w-full border border-[#c8c6c4] rounded-[3px] px-2.5 py-1.5 outline-none focus:border-[#217346] disabled:bg-[#f3f2f1]"
             />
           </div>
 
@@ -100,9 +133,10 @@ function ExportModalContent({
             <div>
               <label className="block font-semibold text-[#323130] mb-1">Mẫu ngụy trang cột</label>
               <select
+                disabled={exporting}
                 value={template}
                 onChange={(e) => setTemplate(e.target.value as ExportTemplateOption)}
-                className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white"
+                className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
               >
                 <option value="requirements">Requirements Traceability</option>
                 <option value="uat_defects">UAT Test & Defects</option>
@@ -114,9 +148,10 @@ function ExportModalContent({
             <div>
               <label className="block font-semibold text-[#323130] mb-1">Cách chia Sheet</label>
               <select
+                disabled={exporting}
                 value={sheetMode}
                 onChange={(e) => setSheetMode(e.target.value as ExportSheetMode)}
-                className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white"
+                className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
               >
                 <option value="per_chapter">Mỗi chương 1 Sheet</option>
                 <option value="single_sheet">Gộp vào 1 Sheet</option>
@@ -124,35 +159,79 @@ function ExportModalContent({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="block font-semibold text-[#323130] mb-1">Từ chương</label>
-              <select
-                value={chapterStart}
-                onChange={(e) => setChapterStart(Number(e.target.value))}
-                className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white"
-              >
-                {book.chapters.map((ch, idx) => (
-                  <option key={ch.id} value={idx}>
-                    {idx + 1}. {ch.title}
-                  </option>
-                ))}
-              </select>
+          {/* Quick Range Presets */}
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="font-semibold text-[#323130]">Chọn nhanh phạm vi chương</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => {
+                    setChapterStart(0)
+                    setChapterEnd(lastChapterIdx)
+                  }}
+                  className="px-2 py-0.5 rounded-[3px] border border-[#d2d0ce] hover:bg-[#e6f4ea] hover:border-[#217346] hover:text-[#217346] text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  Tất cả
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => {
+                    setChapterStart(safeCurrentIdx)
+                    setChapterEnd(safeCurrentIdx)
+                  }}
+                  className="px-2 py-0.5 rounded-[3px] border border-[#d2d0ce] hover:bg-[#e6f4ea] hover:border-[#217346] hover:text-[#217346] text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  Chương đang đọc
+                </button>
+                <button
+                  type="button"
+                  disabled={exporting}
+                  onClick={() => {
+                    setChapterStart(safeCurrentIdx)
+                    setChapterEnd(Math.min(lastChapterIdx, safeCurrentIdx + 49))
+                  }}
+                  className="px-2 py-0.5 rounded-[3px] border border-[#d2d0ce] hover:bg-[#e6f4ea] hover:border-[#217346] hover:text-[#217346] text-[11px] cursor-pointer disabled:opacity-50"
+                >
+                  50 chương tới
+                </button>
+              </div>
             </div>
 
-            <div>
-              <label className="block font-semibold text-[#323130] mb-1">Đến chương</label>
-              <select
-                value={chapterEnd}
-                onChange={(e) => setChapterEnd(Number(e.target.value))}
-                className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white"
-              >
-                {book.chapters.map((ch, idx) => (
-                  <option key={ch.id} value={idx}>
-                    {idx + 1}. {ch.title}
-                  </option>
-                ))}
-              </select>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-[11px] text-[#605e5c] mb-1">Từ chương</label>
+                <select
+                  disabled={exporting}
+                  value={chapterStart}
+                  onChange={(e) => setChapterStart(Number(e.target.value))}
+                  className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
+                >
+                  {book.chapters.map((ch, idx) => (
+                    <option key={ch.id} value={idx}>
+                      {idx + 1}. {ch.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] text-[#605e5c] mb-1">Đến chương</label>
+                <select
+                  disabled={exporting}
+                  value={chapterEnd}
+                  onChange={(e) => setChapterEnd(Number(e.target.value))}
+                  className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
+                >
+                  {book.chapters.map((ch, idx) => (
+                    <option key={ch.id} value={idx}>
+                      {idx + 1}. {ch.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
@@ -160,6 +239,7 @@ function ExportModalContent({
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                disabled={exporting}
                 checked={disguiseSheetNames}
                 onChange={(e) => setDisguiseSheetNames(e.target.checked)}
                 className="accent-[#217346]"
@@ -170,6 +250,7 @@ function ExportModalContent({
             <label className="flex items-center gap-2 cursor-pointer">
               <input
                 type="checkbox"
+                disabled={exporting}
                 checked={includeExecutiveSummary}
                 onChange={(e) => setIncludeExecutiveSummary(e.target.checked)}
                 className="accent-[#217346]"
@@ -178,13 +259,32 @@ function ExportModalContent({
             </label>
           </div>
 
+          {/* Live Progress Bar */}
+          {exporting && progress && (
+            <div className="bg-[#f3faf5] border border-[#b7dfc2] rounded-[4px] p-2.5 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] text-[#217346] font-medium">
+                <span className="flex items-center gap-1.5">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  <span>{progress.message}</span>
+                </span>
+                <span>{progress.percent}%</span>
+              </div>
+              <div className="w-full h-2 bg-[#d7f0df] rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#217346] transition-all duration-150"
+                  style={{ width: `${progress.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {error && (
             <div className="bg-red-50 border border-red-200 text-red-800 px-3 py-2 rounded-[4px]">
               {error}
             </div>
           )}
 
-          {doneMsg && (
+          {doneMsg && !exporting && (
             <div className="bg-[#eaf5ea] border border-[#a7d7a9] text-[#107c10] px-3 py-2 rounded-[4px]">
               {doneMsg}
             </div>
@@ -193,8 +293,9 @@ function ExportModalContent({
           <div className="flex justify-end gap-2 pt-2 border-t border-[#edebe9]">
             <button
               type="button"
+              disabled={exporting}
               onClick={onClose}
-              className="px-3 py-1.5 rounded-[3px] border border-[#c8c6c4] hover:bg-[#f3f2f1] cursor-pointer"
+              className="px-3 py-1.5 rounded-[3px] border border-[#c8c6c4] hover:bg-[#f3f2f1] disabled:opacity-50 cursor-pointer"
             >
               Đóng
             </button>
@@ -207,7 +308,7 @@ function ExportModalContent({
               {exporting ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Đang tạo .xlsx...</span>
+                  <span>Đang xuất ({progress?.percent ?? 0}%)...</span>
                 </>
               ) : (
                 <>

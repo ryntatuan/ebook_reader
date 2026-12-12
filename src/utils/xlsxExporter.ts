@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import type { Book, CamouflageTemplate } from '../types/book'
+import type { Book, CamouflageTemplate, Chapter } from '../types/book'
 import {
   BOSS_SHEET_COL_HEADERS,
   BOSS_SHEET_ROWS,
@@ -28,11 +28,23 @@ export interface XlsxExportOptions {
   includeExecutiveSummary: boolean
 }
 
+export interface XlsxExportProgress {
+  phase: 'building' | 'compressing' | 'done'
+  current: number
+  total: number
+  percent: number
+  message: string
+}
+
 function getExcelJS(): typeof ExcelJS {
   const mod = ExcelJS as unknown as { default?: typeof ExcelJS; Workbook?: typeof ExcelJS.Workbook }
   if (mod.Workbook) return ExcelJS
   if (mod.default) return mod.default
   return ExcelJS
+}
+
+function yieldToMainThread(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0))
 }
 
 /**
@@ -239,29 +251,32 @@ function appendChapterRows(
   template: ExportTemplateOption,
   columns: typeof CLEAN_MODE_COLUMN[],
   storyColIndex: number,
-  chapterIndex: number,
-  chapterTitle: string,
-  paragraphs: string[],
+  chapter: Chapter,
+  resolveLinksForThisChapter: boolean,
   resolveHyperlink?: (targetChapterIdx: number) => { hyperlink: string; tooltip: string } | null,
 ): void {
-  paragraphs.forEach((paragraph, rowIdx) => {
+  const approxCharsPerLine = template === 'clean' ? 92 : 68
+
+  chapter.paragraphs.forEach((paragraph, rowIdx) => {
     let values: string[]
     if (template === 'clean') {
-      values = [rowIdx === 0 ? chapterTitle : `Row-${String(rowIdx + 1).padStart(3, '0')}`, paragraph]
+      values = [
+        rowIdx === 0 ? chapter.title : `Row-${String(rowIdx + 1).padStart(3, '0')}`,
+        paragraph,
+      ]
     } else {
-      values = generateFakeRowCells(template, chapterIndex, rowIdx)
+      values = generateFakeRowCells(template, chapter.index, rowIdx)
       values[storyColIndex] = paragraph
     }
 
     const row = ws.addRow(values)
-    // Estimate height based on wrapped lines in story column
-    const approxCharsPerLine = template === 'clean' ? 92 : 68
     const lineCount = Math.max(1, Math.ceil(paragraph.length / approxCharsPerLine))
     row.height = Math.max(20, Math.min(320, lineCount * 15.5 + 6))
 
-    const targetChapterIdx = resolveHyperlink
-      ? resolveRowTargetChapterFast(book, lookup, chapterIndex, rowIdx)
-      : null
+    const targetChapterIdx =
+      resolveLinksForThisChapter && resolveHyperlink
+        ? resolveRowTargetChapterFast(book, lookup, chapter.index, rowIdx)
+        : null
     const linkTarget =
       targetChapterIdx !== null && resolveHyperlink ? resolveHyperlink(targetChapterIdx) : null
 
@@ -299,19 +314,21 @@ function appendChapterRows(
   })
 }
 
-export function buildXlsxWorkbook(book: Book, options: XlsxExportOptions): ExcelJS.Workbook {
+interface WorkbookBuildContext {
+  workbook: ExcelJS.Workbook
+  lookup: ChapterLookup
+  tocChapterIdx: number | null
+  selectedChapters: Chapter[]
+  options: XlsxExportOptions
+  execSummaryWs: ExcelJS.Worksheet | null
+  usedLowerNames: Set<string>
+}
+
+function initWorkbookContext(book: Book, options: XlsxExportOptions): WorkbookBuildContext {
   const Excel = getExcelJS()
   const workbook = new Excel.Workbook()
   workbook.creator = 'Enterprise PMO Suite'
   workbook.created = new Date()
-
-  const usedLowerNames = new Set<string>()
-  const lookup = createChapterLookup(book)
-  const tocChapterIdx = findTocChapterIndex(book)
-
-  const execSummaryWs = options.includeExecutiveSummary
-    ? addExecutiveSummarySheet(workbook, usedLowerNames)
-    : null
 
   const start = Math.max(0, options.chapterStart)
   const end = Math.min(book.chapters.length - 1, options.chapterEnd)
@@ -321,54 +338,211 @@ export function buildXlsxWorkbook(book: Book, options: XlsxExportOptions): Excel
     throw new Error('Không có chương nào nằm trong phạm vi xuất file.')
   }
 
-  if (options.sheetMode === 'single_sheet') {
-    const rawName = options.disguiseSheetNames ? 'Master_Backlog' : book.title || 'Book_Content'
-    const sheetName = sanitizeSheetName(rawName, usedLowerNames)
-    const ws = workbook.addWorksheet(sheetName)
-    const { columns, storyColIndex } = configureWorksheet(ws, options.template)
-    const storyLetter = columns[storyColIndex]?.letter || 'D'
+  const usedLowerNames = new Set<string>()
+  const lookup = createChapterLookup(book)
+  const tocChapterIdx = findTocChapterIndex(book)
 
-    // Precompute start row for each chapter so TOC links jump straight to the right row
-    const chapterStartRow = new Map<number, number>()
-    let cursorRow = 2
-    for (const ch of selectedChapters) {
-      chapterStartRow.set(ch.index, cursorRow)
-      cursorRow += ch.paragraphs.length
-    }
+  const execSummaryWs = options.includeExecutiveSummary
+    ? addExecutiveSummarySheet(workbook, usedLowerNames)
+    : null
 
-    const topTargetRow =
-      tocChapterIdx !== null && chapterStartRow.has(tocChapterIdx)
-        ? chapterStartRow.get(tocChapterIdx)!
-        : 2
+  return {
+    workbook,
+    lookup,
+    tocChapterIdx,
+    selectedChapters,
+    options,
+    execSummaryWs,
+    usedLowerNames,
+  }
+}
+
+function addPerChapterSheet(
+  ctx: WorkbookBuildContext,
+  book: Book,
+  ch: Chapter,
+  idx: number,
+  chapterIndexToSheetName: Map<number, string>,
+  backSheetName: string,
+) {
+  const sheetName = chapterIndexToSheetName.get(ch.index)!
+  const ws = ctx.workbook.addWorksheet(sheetName)
+  const { columns, storyColIndex } = configureWorksheet(ws, ctx.options.template)
+
+  const isTocOrLinked = ch.index === ctx.tocChapterIdx || Boolean(ch.paragraphLinks)
+
+  appendChapterRows(
+    ws,
+    book,
+    ctx.lookup,
+    ctx.options.template,
+    columns,
+    storyColIndex,
+    ch,
+    isTocOrLinked,
+    (targetIdx) => {
+      const targetSheetName = chapterIndexToSheetName.get(targetIdx)
+      if (!targetSheetName) return null
+      return {
+        hyperlink: formatExcelSheetRef(targetSheetName, 'A1'),
+        tooltip: `Click to open ${targetSheetName}`,
+      }
+    },
+  )
+
+  const nextChapter = idx + 1 < ctx.selectedChapters.length ? ctx.selectedChapters[idx + 1] : null
+  const nextSheetName = nextChapter ? chapterIndexToSheetName.get(nextChapter.index) : undefined
+
+  if (ch.index !== ctx.tocChapterIdx) {
     styleNavHeaderButton(
       ws,
       columns.length + 1,
-      '← Top / Index',
-      formatExcelSheetRef(sheetName, `A${topTargetRow}`),
-      'Jump back to Table of Contents / Top',
+      '← Index',
+      formatExcelSheetRef(backSheetName, 'A1'),
+      `Back to ${backSheetName}`,
     )
 
-    if (execSummaryWs) {
+    if (nextSheetName) {
       styleNavHeaderButton(
-        execSummaryWs,
-        BOSS_SHEET_COL_HEADERS.length + 1,
-        'Index →',
-        formatExcelSheetRef(sheetName, `A${topTargetRow}`),
-        `Open ${sheetName}`,
+        ws,
+        columns.length + 2,
+        'Next →',
+        formatExcelSheetRef(nextSheetName, 'A1'),
+        `Open ${nextSheetName}`,
       )
     }
 
-    for (const ch of selectedChapters) {
+    const footerRow = ws.addRow([])
+    footerRow.height = 22
+    const backFooterCell = footerRow.getCell(storyColIndex + 1)
+    backFooterCell.value = {
+      text: `← Back to ${backSheetName}`,
+      hyperlink: formatExcelSheetRef(backSheetName, 'A1'),
+      tooltip: `Return to ${backSheetName}`,
+    }
+    backFooterCell.font = {
+      name: 'Calibri',
+      size: 11,
+      bold: true,
+      underline: true,
+      color: { argb: 'FF217346' },
+    }
+    backFooterCell.border = THIN_BORDER
+
+    if (nextSheetName) {
+      const nextFooterCell = footerRow.getCell(storyColIndex + 2)
+      nextFooterCell.value = {
+        text: `Next (${nextSheetName}) →`,
+        hyperlink: formatExcelSheetRef(nextSheetName, 'A1'),
+        tooltip: `Open ${nextSheetName}`,
+      }
+      nextFooterCell.font = {
+        name: 'Calibri',
+        size: 11,
+        bold: true,
+        underline: true,
+        color: { argb: 'FF1F4E79' },
+      }
+      nextFooterCell.border = THIN_BORDER
+    }
+  }
+
+  ws.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: 1, column: columns.length },
+  }
+}
+
+function preparePerChapterSetup(ctx: WorkbookBuildContext) {
+  const chapterIndexToSheetName = new Map<number, string>()
+  for (const ch of ctx.selectedChapters) {
+    const rawName = ctx.options.disguiseSheetNames ? ch.disguisedTitle : ch.title
+    const sheetName = sanitizeSheetName(rawName, ctx.usedLowerNames)
+    chapterIndexToSheetName.set(ch.index, sheetName)
+  }
+
+  const backSheetName =
+    (ctx.tocChapterIdx !== null ? chapterIndexToSheetName.get(ctx.tocChapterIdx) : undefined) ||
+    ctx.execSummaryWs?.name ||
+    chapterIndexToSheetName.get(ctx.selectedChapters[0].index)!
+
+  if (
+    ctx.execSummaryWs &&
+    ctx.tocChapterIdx !== null &&
+    chapterIndexToSheetName.has(ctx.tocChapterIdx)
+  ) {
+    const tocName = chapterIndexToSheetName.get(ctx.tocChapterIdx)!
+    styleNavHeaderButton(
+      ctx.execSummaryWs,
+      BOSS_SHEET_COL_HEADERS.length + 1,
+      'Index →',
+      formatExcelSheetRef(tocName, 'A1'),
+      `Open ${tocName}`,
+    )
+  }
+
+  return { chapterIndexToSheetName, backSheetName }
+}
+
+function prepareSingleSheetSetup(ctx: WorkbookBuildContext) {
+  const rawName = ctx.options.disguiseSheetNames
+    ? 'Master_Backlog'
+    : ctx.options.fileName.replace(/\.xlsx$/i, '') || 'Book_Content'
+  const sheetName = sanitizeSheetName(rawName, ctx.usedLowerNames)
+  const ws = ctx.workbook.addWorksheet(sheetName)
+  const { columns, storyColIndex } = configureWorksheet(ws, ctx.options.template)
+  const storyLetter = columns[storyColIndex]?.letter || 'D'
+
+  const chapterStartRow = new Map<number, number>()
+  let cursorRow = 2
+  for (const ch of ctx.selectedChapters) {
+    chapterStartRow.set(ch.index, cursorRow)
+    cursorRow += ch.paragraphs.length
+  }
+
+  const topTargetRow =
+    ctx.tocChapterIdx !== null && chapterStartRow.has(ctx.tocChapterIdx)
+      ? chapterStartRow.get(ctx.tocChapterIdx)!
+      : 2
+  styleNavHeaderButton(
+    ws,
+    columns.length + 1,
+    '← Top / Index',
+    formatExcelSheetRef(sheetName, `A${topTargetRow}`),
+    'Jump back to Table of Contents / Top',
+  )
+
+  if (ctx.execSummaryWs) {
+    styleNavHeaderButton(
+      ctx.execSummaryWs,
+      BOSS_SHEET_COL_HEADERS.length + 1,
+      'Index →',
+      formatExcelSheetRef(sheetName, `A${topTargetRow}`),
+      `Open ${sheetName}`,
+    )
+  }
+
+  return { sheetName, ws, columns, storyColIndex, storyLetter, chapterStartRow }
+}
+
+export function buildXlsxWorkbook(book: Book, options: XlsxExportOptions): ExcelJS.Workbook {
+  const ctx = initWorkbookContext(book, options)
+
+  if (options.sheetMode === 'single_sheet') {
+    const { sheetName, ws, columns, storyColIndex, storyLetter, chapterStartRow } =
+      prepareSingleSheetSetup(ctx)
+
+    for (const ch of ctx.selectedChapters) {
+      const isTocOrLinked = ch.index === ctx.tocChapterIdx || Boolean(ch.paragraphLinks)
       appendChapterRows(
         ws,
         book,
-        lookup,
+        ctx.lookup,
         options.template,
         columns,
         storyColIndex,
-        ch.index,
-        ch.title,
-        ch.paragraphs,
+        ch,
+        isTocOrLinked,
         (targetIdx) => {
           const targetRow = chapterStartRow.get(targetIdx)
           if (!targetRow) return null
@@ -385,126 +559,124 @@ export function buildXlsxWorkbook(book: Book, options: XlsxExportOptions): Excel
       to: { row: 1, column: columns.length },
     }
   } else {
-    // Pre-allocate all sanitized sheet names so every chapter can hyperlink to any other sheet
-    const chapterIndexToSheetName = new Map<number, string>()
-    for (const ch of selectedChapters) {
-      const rawName = options.disguiseSheetNames ? ch.disguisedTitle : ch.title
-      const sheetName = sanitizeSheetName(rawName, usedLowerNames)
-      chapterIndexToSheetName.set(ch.index, sheetName)
-    }
+    const { chapterIndexToSheetName, backSheetName } = preparePerChapterSetup(ctx)
+    ctx.selectedChapters.forEach((ch, idx) => {
+      addPerChapterSheet(ctx, book, ch, idx, chapterIndexToSheetName, backSheetName)
+    })
+  }
 
-    const backSheetName =
-      (tocChapterIdx !== null ? chapterIndexToSheetName.get(tocChapterIdx) : undefined) ||
-      execSummaryWs?.name ||
-      chapterIndexToSheetName.get(selectedChapters[0].index)!
+  return ctx.workbook
+}
 
-    if (execSummaryWs && tocChapterIdx !== null && chapterIndexToSheetName.has(tocChapterIdx)) {
-      const tocName = chapterIndexToSheetName.get(tocChapterIdx)!
-      styleNavHeaderButton(
-        execSummaryWs,
-        BOSS_SHEET_COL_HEADERS.length + 1,
-        'Index →',
-        formatExcelSheetRef(tocName, 'A1'),
-        `Open ${tocName}`,
-      )
-    }
+async function buildXlsxWorkbookAsync(
+  book: Book,
+  options: XlsxExportOptions,
+  onProgress?: (progress: XlsxExportProgress) => void,
+): Promise<ExcelJS.Workbook> {
+  const total = Math.max(1, options.chapterEnd - options.chapterStart + 1)
+  onProgress?.({
+    phase: 'building',
+    current: 0,
+    total,
+    percent: 4,
+    message: 'Đang khởi tạo cấu trúc sổ làm việc Excel...',
+  })
+  // Yield immediately so React paints the loading bar before any heavy work
+  await yieldToMainThread()
 
-    selectedChapters.forEach((ch, idx) => {
-      const sheetName = chapterIndexToSheetName.get(ch.index)!
-      const ws = workbook.addWorksheet(sheetName)
-      const { columns, storyColIndex } = configureWorksheet(ws, options.template)
+  const ctx = initWorkbookContext(book, options)
+  const actualTotal = ctx.selectedChapters.length
+  let lastYieldTime = performance.now()
+
+  if (options.sheetMode === 'single_sheet') {
+    const { sheetName, ws, columns, storyColIndex, storyLetter, chapterStartRow } =
+      prepareSingleSheetSetup(ctx)
+
+    for (let idx = 0; idx < actualTotal; idx++) {
+      const ch = ctx.selectedChapters[idx]
+      const isTocOrLinked = ch.index === ctx.tocChapterIdx || Boolean(ch.paragraphLinks)
 
       appendChapterRows(
         ws,
         book,
-        lookup,
+        ctx.lookup,
         options.template,
         columns,
         storyColIndex,
-        ch.index,
-        ch.title,
-        ch.paragraphs,
+        ch,
+        isTocOrLinked,
         (targetIdx) => {
-          const targetSheetName = chapterIndexToSheetName.get(targetIdx)
-          if (!targetSheetName) return null
+          const targetRow = chapterStartRow.get(targetIdx)
+          if (!targetRow) return null
           return {
-            hyperlink: formatExcelSheetRef(targetSheetName, 'A1'),
-            tooltip: `Click to open ${targetSheetName}`,
+            hyperlink: formatExcelSheetRef(sheetName, `${storyLetter}${targetRow}`),
+            tooltip: `Jump to row ${targetRow}`,
           }
         },
       )
 
-      const nextChapter = idx + 1 < selectedChapters.length ? selectedChapters[idx + 1] : null
-      const nextSheetName = nextChapter ? chapterIndexToSheetName.get(nextChapter.index) : undefined
-
-      // Add Frozen Row 1 navigation buttons (← Index and Next →) on non-TOC sheets
-      if (ch.index !== tocChapterIdx) {
-        styleNavHeaderButton(
-          ws,
-          columns.length + 1,
-          '← Index',
-          formatExcelSheetRef(backSheetName, 'A1'),
-          `Back to ${backSheetName}`,
-        )
-
-        if (nextSheetName) {
-          styleNavHeaderButton(
-            ws,
-            columns.length + 2,
-            'Next →',
-            formatExcelSheetRef(nextSheetName, 'A1'),
-            `Open ${nextSheetName}`,
-          )
-        }
-
-        // Also append convenient bottom navigation links at the end of the chapter
-        const footerRow = ws.addRow([])
-        footerRow.height = 22
-        const backFooterCell = footerRow.getCell(storyColIndex + 1)
-        backFooterCell.value = {
-          text: `← Back to ${backSheetName}`,
-          hyperlink: formatExcelSheetRef(backSheetName, 'A1'),
-          tooltip: `Return to ${backSheetName}`,
-        }
-        backFooterCell.font = {
-          name: 'Calibri',
-          size: 11,
-          bold: true,
-          underline: true,
-          color: { argb: 'FF217346' },
-        }
-        backFooterCell.border = THIN_BORDER
-
-        if (nextSheetName) {
-          const nextFooterCell = footerRow.getCell(storyColIndex + 2)
-          nextFooterCell.value = {
-            text: `Next (${nextSheetName}) →`,
-            hyperlink: formatExcelSheetRef(nextSheetName, 'A1'),
-            tooltip: `Open ${nextSheetName}`,
-          }
-          nextFooterCell.font = {
-            name: 'Calibri',
-            size: 11,
-            bold: true,
-            underline: true,
-            color: { argb: 'FF1F4E79' },
-          }
-          nextFooterCell.border = THIN_BORDER
-        }
+      const now = performance.now()
+      if ((idx + 1) % 25 === 0 || now - lastYieldTime > 20 || idx + 1 === actualTotal) {
+        const pct = 5 + Math.round(((idx + 1) / actualTotal) * 75)
+        onProgress?.({
+          phase: 'building',
+          current: idx + 1,
+          total: actualTotal,
+          percent: pct,
+          message: `Đang ghi chương ${idx + 1} / ${actualTotal}...`,
+        })
+        await yieldToMainThread()
+        lastYieldTime = performance.now()
       }
+    }
 
-      ws.autoFilter = {
-        from: { row: 1, column: 1 },
-        to: { row: 1, column: columns.length },
+    ws.autoFilter = {
+      from: { row: 1, column: 1 },
+      to: { row: 1, column: columns.length },
+    }
+  } else {
+    const { chapterIndexToSheetName, backSheetName } = preparePerChapterSetup(ctx)
+
+    for (let idx = 0; idx < actualTotal; idx++) {
+      const ch = ctx.selectedChapters[idx]
+      addPerChapterSheet(ctx, book, ch, idx, chapterIndexToSheetName, backSheetName)
+
+      const now = performance.now()
+      if ((idx + 1) % 20 === 0 || now - lastYieldTime > 20 || idx + 1 === actualTotal) {
+        const pct = 5 + Math.round(((idx + 1) / actualTotal) * 75)
+        onProgress?.({
+          phase: 'building',
+          current: idx + 1,
+          total: actualTotal,
+          percent: pct,
+          message: `Đang tạo sheet ${idx + 1} / ${actualTotal}...`,
+        })
+        await yieldToMainThread()
+        lastYieldTime = performance.now()
       }
-    })
+    }
   }
 
-  return workbook
+  return ctx.workbook
 }
 
-export async function exportBookToXlsx(book: Book, options: XlsxExportOptions): Promise<void> {
-  const workbook = buildXlsxWorkbook(book, options)
+export async function exportBookToXlsx(
+  book: Book,
+  options: XlsxExportOptions,
+  onProgress?: (progress: XlsxExportProgress) => void,
+): Promise<void> {
+  const workbook = await buildXlsxWorkbookAsync(book, options, onProgress)
+  const total = Math.max(1, options.chapterEnd - options.chapterStart + 1)
+
+  onProgress?.({
+    phase: 'compressing',
+    current: total,
+    total,
+    percent: 85,
+    message: 'Đang nén và đóng gói file .xlsx...',
+  })
+  await yieldToMainThread()
+
   const buffer = await workbook.xlsx.writeBuffer()
   const blob = new Blob([buffer], {
     type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -522,4 +694,12 @@ export async function exportBookToXlsx(book: Book, options: XlsxExportOptions): 
   a.click()
   document.body.removeChild(a)
   setTimeout(() => URL.revokeObjectURL(url), 1000)
+
+  onProgress?.({
+    phase: 'done',
+    current: total,
+    total,
+    percent: 100,
+    message: 'Hoàn tất! File .xlsx đang được tải xuống.',
+  })
 }
