@@ -26,6 +26,7 @@ export interface XlsxExportOptions {
   sheetMode: ExportSheetMode
   disguiseSheetNames: boolean
   includeExecutiveSummary: boolean
+  storyColWidthPx?: number
 }
 
 export interface XlsxExportProgress {
@@ -167,8 +168,9 @@ function addExecutiveSummarySheet(
 function configureWorksheet(
   ws: ExcelJS.Worksheet,
   template: ExportTemplateOption,
+  storyColWidthPx?: number,
 ): { columns: typeof CLEAN_MODE_COLUMN[]; storyColIndex: number } {
-  const columns =
+  const baseColumns =
     template === 'clean'
       ? [
           {
@@ -182,6 +184,14 @@ function configureWorksheet(
           { ...CLEAN_MODE_COLUMN, key: 'c1', letter: 'B', header: 'Specification Content' },
         ]
       : TEMPLATE_COLUMNS[template]
+
+  const customExcelWidth = storyColWidthPx
+    ? Math.max(30, Math.min(180, Math.round(storyColWidthPx / 8.2)))
+    : undefined
+
+  const columns = customExcelWidth
+    ? baseColumns.map((c) => (c.isStory ? { ...c, excelWidth: customExcelWidth } : c))
+    : baseColumns
 
   ws.views = [{ state: 'frozen', ySplit: 1 }]
   ws.columns = columns.map((c) => ({
@@ -255,7 +265,8 @@ function appendChapterRows(
   resolveLinksForThisChapter: boolean,
   resolveHyperlink?: (targetChapterIdx: number) => { hyperlink: string; tooltip: string } | null,
 ): void {
-  const approxCharsPerLine = template === 'clean' ? 92 : 68
+  const storyExcelWidth = columns[storyColIndex]?.excelWidth || (template === 'clean' ? 100 : 74)
+  const approxCharsPerLine = Math.max(35, Math.round(storyExcelWidth * 0.92))
 
   chapter.paragraphs.forEach((paragraph, rowIdx) => {
     let values: string[]
@@ -367,7 +378,11 @@ function addPerChapterSheet(
 ) {
   const sheetName = chapterIndexToSheetName.get(ch.index)!
   const ws = ctx.workbook.addWorksheet(sheetName)
-  const { columns, storyColIndex } = configureWorksheet(ws, ctx.options.template)
+  const { columns, storyColIndex } = configureWorksheet(
+    ws,
+    ctx.options.template,
+    ctx.options.storyColWidthPx,
+  )
 
   const isTocOrLinked = ch.index === ctx.tocChapterIdx || Boolean(ch.paragraphLinks)
 
@@ -490,7 +505,11 @@ function prepareSingleSheetSetup(ctx: WorkbookBuildContext) {
     : ctx.options.fileName.replace(/\.xlsx$/i, '') || 'Book_Content'
   const sheetName = sanitizeSheetName(rawName, ctx.usedLowerNames)
   const ws = ctx.workbook.addWorksheet(sheetName)
-  const { columns, storyColIndex } = configureWorksheet(ws, ctx.options.template)
+  const { columns, storyColIndex } = configureWorksheet(
+    ws,
+    ctx.options.template,
+    ctx.options.storyColWidthPx,
+  )
   const storyLetter = columns[storyColIndex]?.letter || 'D'
 
   const chapterStartRow = new Map<number, number>()

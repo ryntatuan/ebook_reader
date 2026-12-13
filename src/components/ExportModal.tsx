@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import { Download, FileSpreadsheet, Loader2, X } from 'lucide-react'
 import type { Book, CamouflageTemplate } from '../types/book'
-import {
-  exportBookToXlsx,
-  type ExportSheetMode,
-  type ExportTemplateOption,
-  type XlsxExportProgress,
+import type {
+  ExportSheetMode,
+  ExportTemplateOption,
+  XlsxExportProgress,
 } from '../utils/xlsxExporter'
 
 interface ExportModalProps {
   isOpen: boolean
   book: Book | null
   currentChapterIndex: number
+  storyColWidthPx?: number
   defaultTemplate: CamouflageTemplate
   defaultWorkbookName: string
   defaultDisguiseSheets: boolean
@@ -32,6 +32,7 @@ export function ExportModal(props: ExportModalProps) {
 function ExportModalContent({
   book,
   currentChapterIndex,
+  storyColWidthPx,
   defaultTemplate,
   defaultWorkbookName,
   defaultDisguiseSheets,
@@ -54,6 +55,12 @@ function ExportModalContent({
 
   const selectedCount = Math.abs(chapterEnd - chapterStart) + 1
 
+  function clampChapterInput(oneBasedVal: string): number {
+    const num = parseInt(oneBasedVal, 10)
+    if (Number.isNaN(num)) return 0
+    return Math.max(0, Math.min(lastChapterIdx, num - 1))
+  }
+
   async function handleExport() {
     setExporting(true)
     setError(null)
@@ -63,10 +70,11 @@ function ExportModalContent({
       current: 0,
       total: selectedCount,
       percent: 2,
-      message: 'Đang chuẩn bị xuất file .xlsx...',
+      message: 'Đang nạp bộ tạo file .xlsx...',
     })
 
     try {
+      const { exportBookToXlsx } = await import('../utils/xlsxExporter')
       await exportBookToXlsx(
         book,
         {
@@ -77,6 +85,7 @@ function ExportModalContent({
           sheetMode,
           disguiseSheetNames,
           includeExecutiveSummary,
+          storyColWidthPx,
         },
         (prog) => setProgress(prog),
       )
@@ -159,10 +168,10 @@ function ExportModalContent({
             </div>
           </div>
 
-          {/* Quick Range Presets */}
+          {/* Quick Range Presets + Lightweight Number Inputs */}
           <div>
             <div className="flex items-center justify-between mb-1.5">
-              <span className="font-semibold text-[#323130]">Chọn nhanh phạm vi chương</span>
+              <span className="font-semibold text-[#323130]">Phạm vi chương</span>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
@@ -202,35 +211,39 @@ function ExportModalContent({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] text-[#605e5c] mb-1">Từ chương</label>
-                <select
+                <label className="block text-[11px] text-[#605e5c] mb-1">
+                  Từ chương (1 - {book.chapters.length})
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={book.chapters.length}
                   disabled={exporting}
-                  value={chapterStart}
-                  onChange={(e) => setChapterStart(Number(e.target.value))}
-                  className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
-                >
-                  {book.chapters.map((ch, idx) => (
-                    <option key={ch.id} value={idx}>
-                      {idx + 1}. {ch.title}
-                    </option>
-                  ))}
-                </select>
+                  value={chapterStart + 1}
+                  onChange={(e) => setChapterStart(clampChapterInput(e.target.value))}
+                  className="w-full border border-[#c8c6c4] rounded-[3px] px-2.5 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
+                />
+                <div className="text-[11px] text-[#605e5c] truncate mt-1">
+                  {book.chapters[chapterStart]?.title}
+                </div>
               </div>
 
               <div>
-                <label className="block text-[11px] text-[#605e5c] mb-1">Đến chương</label>
-                <select
+                <label className="block text-[11px] text-[#605e5c] mb-1">
+                  Đến chương (1 - {book.chapters.length})
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  max={book.chapters.length}
                   disabled={exporting}
-                  value={chapterEnd}
-                  onChange={(e) => setChapterEnd(Number(e.target.value))}
-                  className="w-full border border-[#c8c6c4] rounded-[3px] px-2 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
-                >
-                  {book.chapters.map((ch, idx) => (
-                    <option key={ch.id} value={idx}>
-                      {idx + 1}. {ch.title}
-                    </option>
-                  ))}
-                </select>
+                  value={chapterEnd + 1}
+                  onChange={(e) => setChapterEnd(clampChapterInput(e.target.value))}
+                  className="w-full border border-[#c8c6c4] rounded-[3px] px-2.5 py-1.5 outline-none focus:border-[#217346] bg-white disabled:bg-[#f3f2f1]"
+                />
+                <div className="text-[11px] text-[#605e5c] truncate mt-1">
+                  {book.chapters[chapterEnd]?.title}
+                </div>
               </div>
             </div>
           </div>

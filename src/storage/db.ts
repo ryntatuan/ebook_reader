@@ -2,6 +2,7 @@ import { openDB, type DBSchema, type IDBPDatabase } from 'idb'
 import {
   DEFAULT_READER_SETTINGS,
   type Book,
+  type BookMeta,
   type ReaderSettings,
   type ReadingProgress,
 } from '../types/book'
@@ -11,6 +12,10 @@ interface EbookReaderDB extends DBSchema {
     key: string
     value: Book
   }
+  bookMeta: {
+    key: string
+    value: BookMeta
+  }
   progress: {
     key: string
     value: ReadingProgress
@@ -18,21 +23,46 @@ interface EbookReaderDB extends DBSchema {
 }
 
 const DB_NAME = 'excel-ebook-reader-db'
-const DB_VERSION = 1
+const DB_VERSION = 2
 const SETTINGS_KEY = 'excel-ebook-reader-settings-v1'
 const ACTIVE_BOOK_KEY = 'excel-ebook-active-book-v1'
 
 let dbPromise: Promise<IDBPDatabase<EbookReaderDB>> | null = null
 
+export function toBookMeta(book: Book): BookMeta {
+  return {
+    id: book.id,
+    title: book.title,
+    author: book.author,
+    format: book.format,
+    fileName: book.fileName,
+    addedAt: book.addedAt,
+    chapterCount: book.chapters.length,
+    totalParagraphs: book.totalParagraphs,
+  }
+}
+
 function getDb() {
   if (!dbPromise) {
     dbPromise = openDB<EbookReaderDB>(DB_NAME, DB_VERSION, {
-      upgrade(db) {
+      async upgrade(db, oldVersion, _newVersion, transaction) {
         if (!db.objectStoreNames.contains('books')) {
           db.createObjectStore('books', { keyPath: 'id' })
         }
+        if (!db.objectStoreNames.contains('bookMeta')) {
+          db.createObjectStore('bookMeta', { keyPath: 'id' })
+        }
         if (!db.objectStoreNames.contains('progress')) {
           db.createObjectStore('progress', { keyPath: 'bookId' })
+        }
+
+        if (oldVersion > 0 && oldVersion < 2) {
+          const bookStore = transaction.objectStore('books')
+          const metaStore = transaction.objectStore('bookMeta')
+          const existingBooks = await bookStore.getAll()
+          for (const b of existingBooks) {
+            await metaStore.put(toBookMeta(b))
+          }
         }
       },
     })
@@ -42,7 +72,18 @@ function getDb() {
 
 export async function saveBook(book: Book): Promise<void> {
   const db = await getDb()
-  await db.put('books', book)
+  const tx = db.transaction(['books', 'bookMeta'], 'readwrite')
+  await Promise.all([
+    tx.objectStore('books').put(book),
+    tx.objectStore('bookMeta').put(toBookMeta(book)),
+    tx.done,
+  ])
+}
+
+export async function getAllBookMetas(): Promise<BookMeta[]> {
+  const db = await getDb()
+  const metas = await db.getAll('bookMeta')
+  return metas.sort((a, b) => b.addedAt - a.addedAt)
 }
 
 export async function getAllBooks(): Promise<Book[]> {
@@ -58,8 +99,13 @@ export async function getBookById(id: string): Promise<Book | undefined> {
 
 export async function deleteBook(id: string): Promise<void> {
   const db = await getDb()
-  await db.delete('books', id)
-  await db.delete('progress', id)
+  const tx = db.transaction(['books', 'bookMeta', 'progress'], 'readwrite')
+  await Promise.all([
+    tx.objectStore('books').delete(id),
+    tx.objectStore('bookMeta').delete(id),
+    tx.objectStore('progress').delete(id),
+    tx.done,
+  ])
 }
 
 export async function saveReadingProgress(progress: ReadingProgress): Promise<void> {

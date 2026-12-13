@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import type { Chapter, ReaderSettings } from '../types/book'
 import {
@@ -14,13 +14,16 @@ interface SpreadsheetGridProps {
   activeColIndex: number
   settings: ReaderSettings
   onSelectCell: (rowIndex: number, colIndex: number) => void
-  onPrevChapter: () => void
+  onPrevChapter: (jumpToLastRow?: boolean) => void
   onNextChapter: () => void
+  onResizeStoryCol?: (widthPx: number) => void
   resolveRowLink?: (rowIndex: number) => number | null
   onJumpToChapter?: (chapterIndex: number) => void
 }
 
 const ROW_NUM_WIDTH = 44
+const MIN_STORY_COL_WIDTH = 320
+const MAX_STORY_COL_WIDTH = 1400
 
 export function SpreadsheetGrid({
   chapter,
@@ -30,17 +33,21 @@ export function SpreadsheetGrid({
   onSelectCell,
   onPrevChapter,
   onNextChapter,
+  onResizeStoryCol,
   resolveRowLink,
   onJumpToChapter,
 }: SpreadsheetGridProps) {
   const scrollParentRef = useRef<HTMLDivElement>(null)
+  const [dragWidth, setDragWidth] = useState<number | null>(null)
 
   const columns = useMemo(() => {
-    if (settings.displayMode === 'clean') {
-      return [CLEAN_MODE_COLUMN]
-    }
-    return TEMPLATE_COLUMNS[settings.template]
-  }, [settings.displayMode, settings.template])
+    const base =
+      settings.displayMode === 'clean' ? [CLEAN_MODE_COLUMN] : TEMPLATE_COLUMNS[settings.template]
+    const customWidth = dragWidth ?? settings.storyColWidthPx
+    if (!customWidth) return base
+    const clamped = Math.max(MIN_STORY_COL_WIDTH, Math.min(MAX_STORY_COL_WIDTH, customWidth))
+    return base.map((col) => (col.isStory ? { ...col, widthPx: clamped } : col))
+  }, [settings.displayMode, settings.template, settings.storyColWidthPx, dragWidth])
 
   const storyColIndex = useMemo(() => {
     const idx = columns.findIndex((c) => c.isStory)
@@ -54,13 +61,15 @@ export function SpreadsheetGrid({
     return ROW_NUM_WIDTH + columns.reduce((acc, col) => acc + col.widthPx, 0)
   }, [columns])
 
+  const storyColWidth = columns[storyColIndex]?.widthPx || 620
+
   const rowVirtualizer = useVirtualizer({
     count: chapter.paragraphs.length,
     getScrollElement: () => scrollParentRef.current,
     estimateSize: (index) => {
       if (!settings.wrapText) return 26
       const text = chapter.paragraphs[index] || ''
-      const charsPerLine = settings.displayMode === 'clean' ? 95 : 68
+      const charsPerLine = Math.max(35, Math.round(storyColWidth / 9))
       const lines = Math.max(1, Math.ceil(text.length / charsPerLine))
       return Math.max(26, lines * (scaledFontSize * 1.45) + 10)
     },
@@ -74,7 +83,7 @@ export function SpreadsheetGrid({
     rowVirtualizer.scrollToIndex(clamped, { align: 'auto' })
   }, [activeRowIndex, chapter.id, chapter.paragraphs.length, rowVirtualizer])
 
-  // Re-measure rows when wrap/font/zoom/displayMode changes
+  // Re-measure rows when wrap/font/zoom/displayMode/columnWidth changes
   useEffect(() => {
     rowVirtualizer.measure()
   }, [
@@ -82,8 +91,36 @@ export function SpreadsheetGrid({
     settings.fontSize,
     settings.zoom,
     settings.displayMode,
+    storyColWidth,
     rowVirtualizer,
   ])
+
+  function startColumnResize(e: React.MouseEvent, initialWidth: number) {
+    e.preventDefault()
+    e.stopPropagation()
+    const startX = e.clientX
+    let latestWidth = initialWidth
+    setDragWidth(initialWidth)
+
+    function handleMouseMove(ev: MouseEvent) {
+      const next = Math.max(
+        MIN_STORY_COL_WIDTH,
+        Math.min(MAX_STORY_COL_WIDTH, Math.round(initialWidth + (ev.clientX - startX))),
+      )
+      latestWidth = next
+      setDragWidth(next)
+    }
+
+    function handleMouseUp() {
+      window.removeEventListener('mousemove', handleMouseMove)
+      window.removeEventListener('mouseup', handleMouseUp)
+      setDragWidth(null)
+      onResizeStoryCol?.(latestWidth)
+    }
+
+    window.addEventListener('mousemove', handleMouseMove)
+    window.addEventListener('mouseup', handleMouseUp)
+  }
 
   const borderClass = settings.showGridlines
     ? 'border-r border-b border-[#e1dfdd]'
@@ -102,12 +139,18 @@ export function SpreadsheetGrid({
 
         if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
           e.preventDefault()
-          const next = Math.min(maxIdx, activeRowIndex + 1)
-          onSelectCell(next, storyColIndex)
+          if (activeRowIndex >= maxIdx) {
+            onNextChapter()
+          } else {
+            onSelectCell(activeRowIndex + 1, storyColIndex)
+          }
         } else if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') {
           e.preventDefault()
-          const prev = Math.max(0, activeRowIndex - 1)
-          onSelectCell(prev, storyColIndex)
+          if (activeRowIndex <= 0) {
+            onPrevChapter(true)
+          } else {
+            onSelectCell(activeRowIndex - 1, storyColIndex)
+          }
         } else if (e.key === 'PageDown') {
           e.preventDefault()
           const next = Math.min(maxIdx, activeRowIndex + 12)
@@ -149,13 +192,20 @@ export function SpreadsheetGrid({
                 <div
                   key={col.key}
                   style={{ width: `${col.widthPx}px` }}
-                  className={`shrink-0 border-r border-[#d2d0ce] flex items-center justify-center ${
+                  className={`shrink-0 border-r border-[#d2d0ce] flex items-center justify-center relative ${
                     isColActive
                       ? 'bg-[#d7f0df] text-[#217346] font-semibold border-b-2 border-b-[#217346]'
                       : 'bg-[#f3f2f1]'
                   }`}
                 >
                   {col.letter}
+                  {col.isStory && (
+                    <div
+                      onMouseDown={(e) => startColumnResize(e, col.widthPx)}
+                      title="Kéo để chỉnh độ rộng cột (cũng áp dụng khi xuất .xlsx)"
+                      className="absolute right-0 top-0 bottom-0 w-[6px] cursor-col-resize hover:bg-[#217346]/40 z-20"
+                    />
+                  )}
                 </div>
               )
             })}

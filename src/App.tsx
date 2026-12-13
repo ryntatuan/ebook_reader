@@ -9,11 +9,11 @@ import { SheetTabsBar } from './components/SheetTabsBar'
 import { SpreadsheetGrid } from './components/SpreadsheetGrid'
 import { StatusBar } from './components/StatusBar'
 import { JumpModal, ShortcutsModal } from './components/UtilityModals'
-import { parseEbookFile } from './parsers'
 import {
   deleteBook,
-  getAllBooks,
+  getAllBookMetas,
   getAllProgress,
+  getBookById,
   getLastActiveBookId,
   getReadingProgress,
   loadSettings,
@@ -21,8 +21,9 @@ import {
   saveReadingProgress,
   saveSettings,
   setLastActiveBookId,
+  toBookMeta,
 } from './storage/db'
-import type { Book, ReaderSettings, ReadingProgress } from './types/book'
+import type { Book, BookMeta, ReaderSettings, ReadingProgress } from './types/book'
 import {
   BOSS_SHEET_ROWS,
   CLEAN_MODE_COLUMN,
@@ -44,7 +45,7 @@ const EXCEL_FAVICON_DATA_URL =
 
 export function App() {
   const [settings, setSettings] = useState<ReaderSettings>(() => loadSettings())
-  const [books, setBooks] = useState<Book[]>([])
+  const [books, setBooks] = useState<BookMeta[]>([])
   const [activeBook, setActiveBook] = useState<Book | null>(null)
   const [progressMap, setProgressMap] = useState<Record<string, ReadingProgress>>({})
 
@@ -76,22 +77,28 @@ export function App() {
     let cancelled = false
 
     async function init() {
-      let storedBooks = await getAllBooks()
-      if (storedBooks.length === 0) {
+      let storedMetas = await getAllBookMetas()
+      if (storedMetas.length === 0) {
         await saveBook(DEMO_BOOK)
-        storedBooks = [DEMO_BOOK]
+        storedMetas = [toBookMeta(DEMO_BOOK)]
       }
       const allProg = await getAllProgress()
       if (cancelled) return
 
-      setBooks(storedBooks)
+      setBooks(storedMetas)
       setProgressMap(allProg)
 
       const lastId = getLastActiveBookId()
-      const chosen =
-        (lastId ? storedBooks.find((b) => b.id === lastId) : undefined) || storedBooks[0]
+      const chosenMeta =
+        (lastId ? storedMetas.find((b) => b.id === lastId) : undefined) || storedMetas[0]
 
-      if (chosen) {
+      if (chosenMeta) {
+        const chosen =
+          chosenMeta.id === DEMO_BOOK.id
+            ? DEMO_BOOK
+            : (await getBookById(chosenMeta.id)) || null
+        if (cancelled || !chosen) return
+
         setActiveBook(chosen)
         setLastActiveBookId(chosen.id)
         const prog = allProg[chosen.id]
@@ -295,10 +302,11 @@ export function App() {
     setIsParsing(true)
     setParseError(null)
     try {
+      const { parseEbookFile } = await import('./parsers')
       const parsed = await parseEbookFile(file)
       await saveBook(parsed)
-      const updatedBooks = await getAllBooks()
-      setBooks(updatedBooks)
+      const updatedMetas = await getAllBookMetas()
+      setBooks(updatedMetas)
       setActiveBook(parsed)
       setLastActiveBookId(parsed.id)
       tocReturnRowRef.current = 0
@@ -317,7 +325,7 @@ export function App() {
   }
 
   async function handleSelectBook(bookId: string) {
-    const target = books.find((b) => b.id === bookId)
+    const target = await getBookById(bookId)
     if (!target) return
     setActiveBook(target)
     setLastActiveBookId(target.id)
@@ -339,15 +347,16 @@ export function App() {
 
   async function handleDeleteBook(bookId: string) {
     await deleteBook(bookId)
-    const remaining = await getAllBooks()
-    setBooks(remaining)
+    const remainingMetas = await getAllBookMetas()
+    setBooks(remainingMetas)
     setProgressMap((prev) => {
       const copy = { ...prev }
       delete copy[bookId]
       return copy
     })
     if (activeBook?.id === bookId) {
-      const next = remaining[0] || null
+      const nextMeta = remainingMetas[0]
+      const next = nextMeta ? (await getBookById(nextMeta.id)) || null : null
       setActiveBook(next)
       if (next) {
         setLastActiveBookId(next.id)
@@ -359,7 +368,7 @@ export function App() {
 
   async function handleLoadDemo() {
     await saveBook(DEMO_BOOK)
-    const updated = await getAllBooks()
+    const updated = await getAllBookMetas()
     setBooks(updated)
     setActiveBook(DEMO_BOOK)
     setLastActiveBookId(DEMO_BOOK.id)
@@ -463,14 +472,21 @@ export function App() {
             setRowIndex(rIdx)
             setColIndex(cIdx)
           }}
-          onPrevChapter={() => {
-            if (chapterIndex > 0) handleSelectChapter(chapterIndex - 1)
+          onPrevChapter={(jumpToLastRow) => {
+            if (activeBook && chapterIndex > 0) {
+              const prevIdx = chapterIndex - 1
+              const lastRow = jumpToLastRow
+                ? Math.max(0, (activeBook.chapters[prevIdx]?.paragraphs.length || 1) - 1)
+                : 0
+              handleJumpToLocation(prevIdx, lastRow)
+            }
           }}
           onNextChapter={() => {
             if (activeBook && chapterIndex < activeBook.chapters.length - 1) {
               handleSelectChapter(chapterIndex + 1)
             }
           }}
+          onResizeStoryCol={(widthPx) => updateSettings({ storyColWidthPx: widthPx })}
           resolveRowLink={resolveRowLink}
           onJumpToChapter={handleSelectChapter}
         />
@@ -531,6 +547,7 @@ export function App() {
         isOpen={exportOpen}
         book={activeBook}
         currentChapterIndex={chapterIndex}
+        storyColWidthPx={settings.storyColWidthPx}
         defaultTemplate={settings.template}
         defaultWorkbookName={settings.customWorkbookName}
         defaultDisguiseSheets={settings.disguiseSheetNames}

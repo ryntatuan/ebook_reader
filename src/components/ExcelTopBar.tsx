@@ -181,7 +181,7 @@ export function ExcelTopBar({
                 ;(e.target as HTMLInputElement).blur()
               }
             }}
-            placeholder={bossMode ? 'Search workbook...' : 'Tìm nội dung trong sách (tối thiểu 2 ký tự)...'}
+            placeholder="Search"
             className="w-full bg-transparent text-[12px] outline-none placeholder:text-[#797775]"
           />
           {query && (

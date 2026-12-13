@@ -1,8 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import ExcelJS from 'exceljs'
 import JSZip from 'jszip'
+
+const mobiMocks = vi.hoisted(() => ({
+  initKf8File: vi.fn(),
+  initMobiFile: vi.fn(),
+}))
+
+vi.mock('@lingo-reader/mobi-parser', () => ({
+  initKf8File: mobiMocks.initKf8File,
+  initMobiFile: mobiMocks.initMobiFile,
+}))
+
 import { htmlToParagraphs, htmlToParagraphsWithLinks } from '../parsers/htmlToParagraphs'
 import { parseEpubFile } from '../parsers/epubParser'
+import { parseAzw3File } from '../parsers/azw3Parser'
 import { generateDisguisedSheetTitle } from '../parsers'
 import { findTocChapterIndex, resolveRowTargetChapter } from '../utils/chapterMatch'
 import { buildXlsxWorkbook, sanitizeSheetName } from '../utils/xlsxExporter'
@@ -460,5 +472,72 @@ describe('TOC link extraction & chapter matching', () => {
     expect(singleTocLink1.hyperlink).toBe("#'Master_Backlog'!D4")
     expect(singleTocLink2.hyperlink).toBe("#'Master_Backlog'!D5")
     expect(singleTopBtn.hyperlink).toBe("#'Master_Backlog'!A2")
+  })
+
+  it('scales Excel story column width proportionally to storyColWidthPx', async () => {
+    const wb = buildXlsxWorkbook(DEMO_BOOK, {
+      fileName: 'CustomWidth.xlsx',
+      template: 'requirements',
+      chapterStart: 0,
+      chapterEnd: 0,
+      sheetMode: 'per_chapter',
+      disguiseSheetNames: true,
+      includeExecutiveSummary: false,
+      storyColWidthPx: 984,
+    })
+
+    const buffer = await wb.xlsx.writeBuffer()
+    const readBack = new ExcelJS.Workbook()
+    await readBack.xlsx.load(buffer)
+
+    const ws = readBack.getWorksheet('Sprint_01')!
+    expect(ws.getColumn(4).width).toBe(120)
+  })
+})
+
+describe('azw3Parser', () => {
+  it('parses KF8/AZW3 chapters, TOC, and paragraphLinks, and cleans up parser', async () => {
+    const destroyMock = vi.fn()
+    mobiMocks.initKf8File.mockResolvedValueOnce({
+      getMetadata: () => ({ title: 'Truyện AZW3', author: ['Tác Giả AZW3'] }),
+      getSpine: () => [{ id: 'sp0' }, { id: 'sp1' }],
+      getToc: () => [{ label: 'Chương 1: Mở màn', href: 'ch1.html' }],
+      resolveHref: (href: string) =>
+        href.includes('ch1') ? { id: 'sp1', selector: '' } : undefined,
+      loadChapter: (id: string) => {
+        if (id === 'sp0') {
+          return { html: '<div><a href="ch1.html">Chương 1: Mở màn</a></div>', css: [] }
+        }
+        return { html: '<p>Nội dung AZW3 tiếng Việt.</p>', css: [] }
+      },
+      destroy: destroyMock,
+    })
+
+    const fakeAzw3 = {
+      name: 'demo.azw3',
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    } as unknown as File
+
+    const book = await parseAzw3File(fakeAzw3, generateDisguisedSheetTitle)
+
+    expect(book.title).toBe('Truyện AZW3')
+    expect(book.author).toBe('Tác Giả AZW3')
+    expect(book.format).toBe('azw3')
+    expect(book.chapters).toHaveLength(2)
+    expect(book.chapters[0].paragraphLinks).toEqual({ 0: 1 })
+    expect(book.chapters[1].title).toBe('Chương 1: Mở màn')
+    expect(book.chapters[1].paragraphs).toEqual(['Nội dung AZW3 tiếng Việt.'])
+    expect(destroyMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('throws clear Vietnamese message when AZW3 file has DRM', async () => {
+    mobiMocks.initKf8File.mockRejectedValueOnce(new Error('DRM encrypted book'))
+
+    const fakeAzw3 = {
+      name: 'locked.azw3',
+      arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
+    } as unknown as File
+
+    await expect(parseAzw3File(fakeAzw3, generateDisguisedSheetTitle)).rejects.toThrow(/DRM/i)
   })
 })

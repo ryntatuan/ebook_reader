@@ -22,6 +22,17 @@ export interface Book {
   totalParagraphs: number
 }
 
+export interface BookMeta {
+  id: string
+  title: string
+  author: string
+  format: 'epub' | 'azw3'
+  fileName: string
+  addedAt: number
+  chapterCount: number
+  totalParagraphs: number
+}
+
 export interface ReadingProgress {
   bookId: string
   chapterIndex: number
@@ -40,6 +51,7 @@ export interface ReaderSettings {
   mutedText: boolean
   showGridlines: boolean
   zoom: number
+  storyColWidthPx?: number
 }
 
 export const DEFAULT_READER_SETTINGS: ReaderSettings = {

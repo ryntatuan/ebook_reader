@@ -1,10 +1,10 @@
 import { useRef, useState } from 'react'
 import { BookOpen, CheckCircle2, FileText, Loader2, Sparkles, Trash2, Upload, X } from 'lucide-react'
-import type { Book, ReadingProgress } from '../types/book'
+import type { BookMeta, ReadingProgress } from '../types/book'
 
 interface LibraryModalProps {
   isOpen: boolean
-  books: Book[]
+  books: BookMeta[]
   activeBookId: string | null
   progressMap: Record<string, ReadingProgress>
   isParsing: boolean
@@ -39,16 +39,10 @@ export function LibraryModal({
     onUploadFile(files[0])
   }
 
-  function calcProgressPct(book: Book): number {
+  function calcProgressPct(book: BookMeta): number {
     const prog = progressMap[book.id]
-    if (!prog || book.chapters.length === 0) return 0
-    let readCount = 0
-    for (let i = 0; i < prog.chapterIndex && i < book.chapters.length; i++) {
-      readCount += book.chapters[i].paragraphs.length
-    }
-    readCount += prog.rowIndex + 1
-    if (book.totalParagraphs === 0) return 0
-    return Math.min(100, Math.round((readCount / book.totalParagraphs) * 100))
+    if (!prog || book.chapterCount === 0) return 0
+    return Math.min(100, Math.round(((prog.chapterIndex + 1) / book.chapterCount) * 100))
   }
 
   return (
@@ -180,7 +174,7 @@ export function LibraryModal({
                           </div>
                           <div className="text-[11px] text-[#605e5c] mt-0.5 flex flex-wrap gap-x-3">
                             <span>{book.author}</span>
-                            <span>• {book.chapters.length} chương</span>
+                            <span>• {book.chapterCount} chương</span>
                             <span>• {book.totalParagraphs.toLocaleString()} dòng</span>
                             {prog && (
                               <span className="text-[#217346] font-medium">
